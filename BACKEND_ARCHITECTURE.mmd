@@ -1,0 +1,120 @@
+%% WanderSpark backend architecture
+%% Render with Mermaid Live Editor, GitHub Mermaid support, or:
+%% npx -p @mermaid-js/mermaid-cli mmdc -i BACKEND_ARCHITECTURE.mmd -o BACKEND_ARCHITECTURE.svg
+
+flowchart TB
+    classDef frontend fill:#eff6ff,stroke:#2563eb,color:#0f172a,stroke-width:1px;
+    classDef api fill:#ecfeff,stroke:#0891b2,color:#0f172a,stroke-width:1px;
+    classDef service fill:#f0fdf4,stroke:#16a34a,color:#0f172a,stroke-width:1px;
+    classDef data fill:#fff7ed,stroke:#ea580c,color:#0f172a,stroke-width:1px;
+    classDef external fill:#faf5ff,stroke:#9333ea,color:#0f172a,stroke-width:1px;
+    classDef fallback fill:#f8fafc,stroke:#64748b,color:#475569,stroke-width:1px,stroke-dasharray:4 3;
+
+    subgraph Browser["Browser / Next.js frontend"]
+        direction TB
+        subgraph Screens["Interactive React screens"]
+            Welcome["Welcome<br/>4 planning entry paths"]
+            Setup["Trip setup<br/>mood, travellers, budget,<br/>destination + distance range"]
+            Workspace["Planning workspace<br/>itinerary, stays/dining,<br/>routes, budget"]
+            Progress["Trip progress<br/>location, timing,<br/>completion percentage"]
+            Auth["Login / signup<br/>email + Google demo"]
+            History["Trip history<br/>expenditure + sharing"]
+        end
+
+        ClientState["Client state<br/>screen, tab, selections,<br/>swaps, expenses, trip status"]
+        APIAdapter["API adapter<br/>camelCase mapping,<br/>validation, error handling"]
+        LocalFallback["localStorage fallback<br/>mock account/history only"]
+        Visuals["Next/Image + carousel<br/>stays, dining, routes"]
+    end
+
+    subgraph Edge["API edge / FastAPI"]
+        direction TB
+        CDN["Static assets / CDN"]
+        Gateway["FastAPI application<br/>/api/v1"]
+        Middleware["Middleware<br/>JWT, OAuth, validation,<br/>CORS, rate limiting, request ID"]
+        OpenAPI["OpenAPI contract<br/>Pydantic schemas"]
+    end
+
+    subgraph Domain["FastAPI domain services"]
+        direction TB
+        AuthSvc["Auth service<br/>signup, login, Google,<br/>refresh, profile"]
+        CatalogSvc["Catalog service<br/>destinations, places,<br/>hotels, routes"]
+        TripSvc["Trip service<br/>draft, history,<br/>start, complete, clone"]
+        ItinerarySvc["Itinerary service<br/>template, swap, restore,<br/>regenerate"]
+        CostSvc["Cost service<br/>stay, transit, food,<br/>activities, budget"]
+        ExpenseSvc["Expense service<br/>equal/exact splits,<br/>settlements"]
+        ProgressSvc["Progress service<br/>location, PostGIS distance,<br/>on-time status"]
+        ShareSvc["Share service<br/>public token,<br/>redaction, revoke"]
+    end
+
+    subgraph Data["PostgreSQL 16 + PostGIS 3"]
+        direction TB
+        UsersDB["users + auth_sessions"]
+        CatalogDB["destinations + places<br/>hotels + routes<br/>booking links"]
+        TripsDB["trips + trip_members<br/>trip_itinerary_items"]
+        FinanceDB["expenses + expense_splits"]
+        ProgressDB["trip_progress<br/>location_samples"]
+        ShareDB["trip_share_links"]
+    end
+
+    subgraph Cache["Optional cache"]
+        Redis["Redis<br/>catalog cache, rate limits,<br/>refresh-token blacklist"]
+    end
+
+    subgraph External["External providers"]
+        Google["Google OAuth"]
+        Maps["Google Maps"]
+        Booking["Booking / flight / train links"]
+        Unsplash["Unsplash image CDN"]
+    end
+
+    Welcome --> ClientState
+    Setup --> ClientState
+    Workspace --> ClientState
+    Progress --> ClientState
+    Auth --> ClientState
+    History --> ClientState
+
+    ClientState --> APIAdapter
+    LocalFallback -. "mock only" .-> ClientState
+    APIAdapter -->|HTTPS JSON| Gateway
+    Gateway --> Middleware
+    Middleware --> OpenAPI
+
+    Middleware --> AuthSvc
+    Middleware --> CatalogSvc
+    Middleware --> TripSvc
+    Middleware --> ItinerarySvc
+    Middleware --> CostSvc
+    Middleware --> ExpenseSvc
+    Middleware --> ProgressSvc
+    Middleware --> ShareSvc
+
+    AuthSvc --> UsersDB
+    CatalogSvc --> CatalogDB
+    TripSvc --> TripsDB
+    ItinerarySvc --> TripsDB
+    ItinerarySvc --> CatalogDB
+    CostSvc --> TripsDB
+    CostSvc --> CatalogDB
+    ExpenseSvc --> FinanceDB
+    ExpenseSvc --> TripsDB
+    ProgressSvc --> ProgressDB
+    ProgressSvc --> TripsDB
+    ShareSvc --> ShareDB
+    ShareSvc --> TripsDB
+
+    CatalogSvc --> Redis
+    Middleware --> Redis
+    AuthSvc --> Google
+    Workspace --> Maps
+    Workspace --> Booking
+    Visuals --> Unsplash
+
+    class Welcome,Setup,Workspace,Progress,Auth,History,ClientState,APIAdapter,Visuals frontend;
+    class CDN,Gateway,Middleware,OpenAPI api;
+    class AuthSvc,CatalogSvc,TripSvc,ItinerarySvc,CostSvc,ExpenseSvc,ProgressSvc,ShareSvc service;
+    class UsersDB,CatalogDB,TripsDB,FinanceDB,ProgressDB,ShareDB data;
+    class Redis fallback;
+    class Google,Maps,Booking,Unsplash external;
+    class LocalFallback fallback;
