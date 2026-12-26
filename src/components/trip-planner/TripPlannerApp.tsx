@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
 	Clock,
@@ -12,6 +12,7 @@ import {
 	SlidersHorizontal,
 } from "lucide-react";
 import { MOCK_DESTINATIONS } from "@/data/mockTripData";
+import { api } from "@/lib/api";
 import {
 	CostBreakdown,
 	Coordinates,
@@ -113,19 +114,58 @@ export default function TripPlannerApp() {
 	const [authMode, setAuthMode] = useState<"login" | "signup">("login");
 	const [authUser, setAuthUser] = useState<AuthUser | null>(null);
 	const [history, setHistory] = useState<HistoricalTrip[]>(DEFAULT_HISTORY);
+	const [destinations, setDestinations] =
+		useState<DestinationPreset[]>(MOCK_DESTINATIONS);
+	const [currentTripId, setCurrentTripId] = useState<string | null>(null);
+	const [serverItinerary, setServerItinerary] = useState<ItineraryItem[]>([]);
+	const [ownerMemberId, setOwnerMemberId] = useState<string | null>(null);
+	const [apiError, setApiError] = useState("");
+	const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
+	const [autoDraftStarted, setAutoDraftStarted] = useState(false);
 
 	useEffect(() => {
 		const timer = window.setTimeout(() => {
-			const storedUser = window.localStorage.getItem("wanderspark-user");
-			const storedHistory = window.localStorage.getItem("wanderspark-history");
-			if (storedUser) {
-				setAuthUser(JSON.parse(storedUser) as AuthUser);
-			}
-			if (storedHistory) {
-				setHistory(JSON.parse(storedHistory) as HistoricalTrip[]);
-			}
+			if (!api.getToken()) return;
+			void api.auth
+				.me()
+				.then((user) => {
+					setAuthUser(user);
+					return api.trips.history();
+				})
+				.then((serverHistory) => setHistory(serverHistory))
+				.catch(() => api.auth.logout());
 		}, 0);
 
+		return () => window.clearTimeout(timer);
+	}, []);
+
+	useEffect(() => {
+		const timer = window.setTimeout(() => {
+			void api
+				.destinations()
+				.then((serverDestinations) =>
+					setDestinations(
+						serverDestinations.map((destination) => {
+							const fallback = MOCK_DESTINATIONS.find(
+								(item) =>
+									item.destination.toLowerCase() ===
+									destination.destination.toLowerCase(),
+							);
+							return fallback
+								? {
+										...destination,
+										itinerary: fallback.itinerary,
+										hotels: fallback.hotels,
+										routeOptions: fallback.routeOptions,
+									}
+								: destination;
+						}),
+					),
+				)
+				.catch(() => {
+					setDestinations(MOCK_DESTINATIONS);
+				});
+		}, 0);
 		return () => window.clearTimeout(timer);
 	}, []);
 
@@ -140,11 +180,11 @@ export default function TripPlannerApp() {
 
 	const currentDest: DestinationPreset = useMemo(() => {
 		return (
-			MOCK_DESTINATIONS.find(
+			destinations.find(
 				(destination) => destination.id === selectedDestId,
-			) || MOCK_DESTINATIONS[0]
+			) || destinations[0] || MOCK_DESTINATIONS[0]
 		);
-	}, [selectedDestId]);
+	}, [destinations, selectedDestId]);
 
 	const effectiveTravelers = useMemo(() => {
 		if (travelerProfile === "solo") return 1;
@@ -167,7 +207,7 @@ export default function TripPlannerApp() {
 	}, [currentDest, selectedRouteId]);
 
 	const resolvedItinerary = useMemo(() => {
-		return currentDest.itinerary.map((item) => {
+		return serverItinerary.map((item) => {
 			const replacement = swappedPlaces[item.id];
 			if (!replacement) return item;
 			return {
@@ -176,19 +216,44 @@ export default function TripPlannerApp() {
 				estimatedCost: replacement.avgCostPerPerson * effectiveTravelers,
 			};
 		});
-	}, [currentDest, swappedPlaces, effectiveTravelers]);
+	}, [currentDest, serverItinerary, swappedPlaces, effectiveTravelers]);
 
 	const handleSelectMode = (mode: PlanningMode) => {
 		setPlanningMode(mode);
 		setScreen("setup");
 	};
 
-	const handleSelectDestination = (destination: DestinationPreset) => {
+	const handleSelectDestination = async (
+		destination: DestinationPreset,
+	) => {
 		setSelectedDestId(destination.id);
-		setSelectedHotelId(destination.hotels[0]?.id || "");
-		setSelectedRouteId(destination.routeOptions[0]?.id || "");
+		setCurrentTripId(null);
+		setServerItinerary([]);
 		setSwappedPlaces({});
 		setTripStarted(false);
+		setSelectedHotelId(destination.hotels[0]?.id || "");
+		setSelectedRouteId(destination.routeOptions[0]?.id || "");
+		setAutoDraftStarted(false);
+		try {
+			const detail = await api.destinationDetail(destination.id);
+			setDestinations((current) =>
+				current.map((item) =>
+					item.id === destination.id
+						? {
+								...item,
+								hotels: detail.hotels,
+								routeOptions: detail.routes,
+								attractions: detail.attractions,
+							}
+						: item,
+				),
+			);
+			setSelectedHotelId(detail.hotels[0]?.id || "");
+			setSelectedRouteId(detail.routes[0]?.id || "");
+		} catch {
+			setSelectedHotelId(destination.hotels[0]?.id || "");
+			setSelectedRouteId(destination.routeOptions[0]?.id || "");
+		}
 	};
 
 	const selectDestinationWithinRange = (
@@ -196,7 +261,7 @@ export default function TripPlannerApp() {
 		coordinates: Coordinates,
 	) => {
 		if (range === "any") return;
-		const match = MOCK_DESTINATIONS.find(
+		const match = destinations.find(
 			(destination) =>
 				getDistanceKm(coordinates, destination.coordinates) <=
 				Number(range),
@@ -246,14 +311,23 @@ export default function TripPlannerApp() {
 		setScreen("workspace");
 	};
 
-	const handleAuthenticated = (user: AuthUser) => {
+	const handleAuthenticated = async (user: AuthUser) => {
 		setAuthUser(user);
-		window.localStorage.setItem("wanderspark-user", JSON.stringify(user));
+		try {
+			setHistory(await api.trips.history());
+		} catch {
+			setHistory([]);
+		}
 		setScreen("history");
 	};
 
-	const handleOpenHistory = () => {
+	const handleOpenHistory = async () => {
 		if (authUser) {
+			try {
+				setHistory(await api.trips.history());
+			} catch {
+				setApiError("Could not load trip history.");
+			}
 			setScreen("history");
 			return;
 		}
@@ -261,26 +335,71 @@ export default function TripPlannerApp() {
 		setScreen("auth");
 	};
 
-	const saveCurrentTrip = () => {
-		const trip: HistoricalTrip = {
-			id: `trip-${currentDest.id}-${history.length}`,
-			destination: currentDest.destination,
-			date: new Date().toLocaleDateString("en-IN", {
-				day: "2-digit",
-				month: "short",
-				year: "numeric",
-			}),
-			status: "upcoming",
-			travelers: effectiveTravelers,
-			expenditure: costBreakdown.grandTotal,
-		};
-		const updatedHistory = [trip, ...history];
-		setHistory(updatedHistory);
-		window.localStorage.setItem(
-			"wanderspark-history",
-			JSON.stringify(updatedHistory),
-		);
-		setScreen("history");
+	const saveCurrentTrip = async () => {
+		setApiError("");
+		try {
+			const payload = {
+				destination_id: currentDest.id,
+				title: `${currentDest.destination} trip`,
+				planning_mode: planningMode,
+				mood: selectedMood,
+				traveler_profile: travelerProfile,
+				group_size: effectiveTravelers,
+				total_budget_inr: totalBudget,
+			};
+			const trip = currentTripId
+				? await api.trips.update(currentTripId, payload)
+				: await api.trips.create(payload);
+			setCurrentTripId(trip.id);
+			const members = await api.trips.members(trip.id);
+			setOwnerMemberId(
+				members.find((member) => member.role === "owner")?.id || null,
+			);
+
+			if (!currentTripId) {
+				for (const item of resolvedItinerary) {
+					await api.itinerary.create(trip.id, {
+						day_number: item.dayNumber,
+						sequence_order: item.sequenceOrder,
+						item_type: item.type,
+						start_time: item.startTime,
+						end_time: item.endTime,
+						place_name: item.place.name,
+						estimated_cost: item.estimatedCost,
+						notes: item.notes,
+					});
+				}
+			} else {
+				for (const item of serverItinerary) {
+					await api.itinerary.delete(trip.id, item.id);
+				}
+				for (const item of resolvedItinerary) {
+					await api.itinerary.create(trip.id, {
+						day_number: item.dayNumber,
+						sequence_order: item.sequenceOrder,
+						item_type: item.type,
+						start_time: item.startTime,
+						end_time: item.endTime,
+						place_name: item.place.name,
+						estimated_cost: item.estimatedCost,
+						notes: item.notes,
+					});
+				}
+			}
+
+			setServerItinerary(
+				await api.itinerary.list(trip.id, effectiveTravelers),
+			);
+			setExpenses(await api.expenses.list(trip.id));
+			setHistory(await api.trips.history());
+			setScreen("history");
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not save the trip.",
+			);
+		}
 	};
 
 	const handleSaveCurrentTrip = () => {
@@ -292,20 +411,260 @@ export default function TripPlannerApp() {
 		saveCurrentTrip();
 	};
 
-	const handleSmartSwap = (item: ItineraryItem) => {
-		if (item.smartSwapAlternatives.length === 0) return;
+	const handleSmartSwap = async (item: ItineraryItem) => {
+		let alternatives: Place[] = [];
+		if (item.type === "activity") {
+			alternatives = (currentDest.attractions || []).filter(
+				(place) => place.name !== item.place.name,
+		 );
+		} else if (
+			item.type === "breakfast" ||
+			item.type === "lunch" ||
+			item.type === "dinner" ||
+			item.type === "snack"
+		) {
+			alternatives =
+				currentDest.hotels.flatMap((hotel) => hotel.nearbyRestaurants)
+					.filter((place) => place.name !== item.place.name)
+					.slice(0, 8);
+		} else if (item.type === "stay") {
+			alternatives = currentDest.hotels
+				.filter((hotel) => hotel.name !== item.place.name)
+				.map((hotel) => hotel as Place);
+		}
 
-		if (swappedPlaces[item.id]) {
-			const updated = { ...swappedPlaces };
-			delete updated[item.id];
-			setSwappedPlaces(updated);
+		if (alternatives.length === 0) {
+			setApiError("No suitable AI alternative is available for this stop.");
 			return;
 		}
 
-		setSwappedPlaces({
-			...swappedPlaces,
-			[item.id]: item.smartSwapAlternatives[0],
-		});
+		const alternative = alternatives[0];
+		const readjust = window.confirm(
+			`Replace "${item.place.name}" with "${alternative.name}"?\n\nAdjust the entire itinerary around this swap using AI?`,
+		);
+		if (!readjust) return;
+
+		setApiError("");
+		setIsGeneratingDraft(true);
+		try {
+			let tripId = currentTripId;
+			if (!tripId) {
+				if (!authUser) {
+					setAuthMode("signup");
+					setScreen("auth");
+					throw new Error("Sign in before adjusting the itinerary.");
+				}
+				const trip = await api.trips.create({
+					destination_id: currentDest.id,
+					title: `${currentDest.destination} trip`,
+					planning_mode: planningMode,
+					mood: selectedMood,
+					traveler_profile: travelerProfile,
+					group_size: effectiveTravelers,
+					total_budget_inr: totalBudget,
+				});
+				tripId = trip.id;
+				setCurrentTripId(trip.id);
+			}
+
+			const draft = await api.itinerary.draft(tripId, item.place.name);
+			for (const existing of serverItinerary) {
+				await api.itinerary.delete(tripId, existing.id);
+			}
+			for (const draftItem of draft.items) {
+				await api.itinerary.create(tripId, draftItem);
+			}
+			setServerItinerary(
+				await api.itinerary.list(tripId, effectiveTravelers),
+			);
+			setSwappedPlaces({
+				...swappedPlaces,
+				[item.id]: alternative,
+			});
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not readjust the itinerary.",
+			);
+		} finally {
+			setIsGeneratingDraft(false);
+		}
+	};
+
+	const handleGenerateDraft = async (applyImmediately = false) => {
+		setApiError("");
+		setItineraryDraft(null);
+		setIsGeneratingDraft(true);
+		try {
+			let tripId = currentTripId;
+			if (!tripId) {
+				if (!authUser) {
+					setAuthMode("signup");
+					setScreen("auth");
+					throw new Error("Sign in before generating an AI itinerary.");
+				}
+
+				const trip = await api.trips.create({
+					destination_id: currentDest.id,
+					title: `${currentDest.destination} trip`,
+					planning_mode: planningMode,
+					mood: selectedMood,
+					traveler_profile: travelerProfile,
+					group_size: effectiveTravelers,
+					total_budget_inr: totalBudget,
+				});
+				tripId = trip.id;
+				setCurrentTripId(trip.id);
+
+				const members = await api.trips.members(trip.id);
+				setOwnerMemberId(
+					members.find((member) => member.role === "owner")?.id || null,
+				);
+
+				for (const item of resolvedItinerary) {
+					await api.itinerary.create(trip.id, {
+						day_number: item.dayNumber,
+						sequence_order: item.sequenceOrder,
+						item_type: item.type,
+						start_time: item.startTime,
+						end_time: item.endTime,
+						place_name: item.place.name,
+						estimated_cost: item.estimatedCost,
+						notes: item.notes,
+					});
+				}
+				setServerItinerary(
+					await api.itinerary.list(trip.id, effectiveTravelers),
+				);
+			}
+
+			if (!tripId) throw new Error("Could not create the trip.");
+			const draft = await api.itinerary.draft(tripId);
+			if (applyImmediately) {
+				for (const existing of serverItinerary) {
+					await api.itinerary.delete(tripId, existing.id);
+				}
+				for (const draftItem of draft.items) {
+					await api.itinerary.create(tripId, draftItem);
+				}
+				setServerItinerary(
+					await api.itinerary.list(tripId, effectiveTravelers),
+				);
+				setItineraryDraft(null);
+			} else {
+				setItineraryDraft(draft);
+			}
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not generate the AI itinerary draft.",
+			);
+		} finally {
+			setIsGeneratingDraft(false);
+		}
+	};
+
+	const handleApplyDraft = async () => {
+		if (!currentTripId || !itineraryDraft) return;
+
+		setApiError("");
+		setIsGeneratingDraft(true);
+		try {
+			for (const item of serverItinerary) {
+				await api.itinerary.delete(currentTripId, item.id);
+			}
+
+			for (const item of itineraryDraft.items) {
+				await api.itinerary.create(currentTripId, item);
+			}
+
+			setServerItinerary(
+				await api.itinerary.list(currentTripId, effectiveTravelers),
+			);
+			setItineraryDraft(null);
+			setSwappedPlaces({});
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not apply the AI itinerary draft.",
+			);
+		} finally {
+			setIsGeneratingDraft(false);
+		}
+	};
+
+	useEffect(() => {
+		if (
+			screen === "workspace" &&
+			authUser &&
+			!autoDraftStarted &&
+			!isGeneratingDraft &&
+			serverItinerary.length === 0
+		) {
+			setAutoDraftStarted(true);
+			void handleGenerateDraft(true);
+		}
+	}, [
+		screen,
+		authUser,
+		autoDraftStarted,
+		isGeneratingDraft,
+		serverItinerary.length,
+	]);
+
+	const handleAddExpense = async (expense: ExpenseEntry) => {
+		if (!currentTripId) {
+			setExpenses((current) => [...current, expense]);
+			return;
+		}
+		setApiError("");
+		try {
+			let memberId = ownerMemberId;
+			if (!memberId) {
+				const members = await api.trips.members(currentTripId);
+				memberId =
+					members.find((member) => member.role === "owner")?.id || null;
+				setOwnerMemberId(memberId);
+			}
+			if (!memberId) throw new Error("Trip owner member not found.");
+
+			const saved = await api.expenses.create(currentTripId, {
+				description: expense.description,
+				amount_inr: expense.amount,
+				paid_by_member_id: memberId,
+				category: expense.category,
+				split_type: "equal",
+				participant_member_ids: [memberId],
+			});
+			setExpenses((current) => [...current, saved]);
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not add the expense.",
+			);
+		}
+	};
+
+	const handleRemoveExpense = async (expenseId: string) => {
+		if (currentTripId) {
+			try {
+				await api.expenses.delete(currentTripId, expenseId);
+			} catch (error) {
+				setApiError(
+					error instanceof Error
+						? error.message
+						: "Could not remove the expense.",
+				);
+				return;
+			}
+		}
+		setExpenses((current) =>
+			current.filter((expense) => expense.id !== expenseId),
+		);
 	};
 
 	const costBreakdown: CostBreakdown = (() => {
@@ -356,10 +715,10 @@ export default function TripPlannerApp() {
 	})();
 
 	const completionPercent = (() => {
-		if (!tripStarted || !now || currentDest.itinerary.length === 0) return 0;
-		const firstStart = parseScheduleTime(currentDest.itinerary[0].startTime);
+		if (!tripStarted || !now || resolvedItinerary.length === 0) return 0;
+		const firstStart = parseScheduleTime(resolvedItinerary[0].startTime);
 		const lastEnd = parseScheduleTime(
-			currentDest.itinerary[currentDest.itinerary.length - 1].endTime,
+			resolvedItinerary[resolvedItinerary.length - 1].endTime,
 		);
 		if (now.getTime() <= firstStart.getTime()) return 0;
 		if (now.getTime() >= lastEnd.getTime()) return 100;
@@ -445,7 +804,7 @@ export default function TripPlannerApp() {
 				onSaveCurrentTrip={saveCurrentTrip}
 				onLogout={() => {
 					setAuthUser(null);
-					window.localStorage.removeItem("wanderspark-user");
+					api.auth.logout();
 					setScreen("welcome");
 				}}
 			/>
@@ -471,7 +830,7 @@ export default function TripPlannerApp() {
 				totalBudget={totalBudget}
 				setTotalBudget={setTotalBudget}
 				effectiveTravelers={effectiveTravelers}
-				destinations={MOCK_DESTINATIONS}
+				destinations={destinations}
 				currentDest={currentDest}
 				onSelectDestination={handleSelectDestination}
 				onStartPlanning={handleStartPlanning}
@@ -527,6 +886,12 @@ export default function TripPlannerApp() {
 					</div>
 				</section>
 
+				{apiError && (
+					<div className="mt-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+						{apiError}
+					</div>
+				)}
+
 				<div className="mt-6 grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-6 items-start">
 					<nav
 						aria-label="Trip planning sections"
@@ -575,13 +940,14 @@ export default function TripPlannerApp() {
 								effectiveTravelers={effectiveTravelers}
 								swappedPlaces={swappedPlaces}
 								onSmartSwap={handleSmartSwap}
+								isGeneratingDraft={isGeneratingDraft}
 							/>
 						)}
 
 						{activeTab === "stays" && (
 							<StaysAndDining
 								hotels={currentDest.hotels}
-								selectedHotelId={selectedHotel.id}
+								selectedHotelId={selectedHotel?.id || ""}
 								onSelectHotel={setSelectedHotelId}
 							/>
 						)}
@@ -590,7 +956,7 @@ export default function TripPlannerApp() {
 							<RouteComparison
 								destinationName={currentDest.destination}
 								routes={currentDest.routeOptions}
-								selectedRouteId={selectedRoute.id}
+								selectedRouteId={selectedRoute?.id || ""}
 								onSelectRoute={setSelectedRouteId}
 							/>
 						)}
@@ -600,6 +966,7 @@ export default function TripPlannerApp() {
 								destinationName={currentDest.destination}
 								items={resolvedItinerary}
 								tripStarted={tripStarted}
+								tripId={currentTripId}
 								onStartTrip={() => setTripStarted(true)}
 							/>
 						)}
@@ -613,14 +980,8 @@ export default function TripPlannerApp() {
 								selectedRoute={selectedRoute}
 								costBreakdown={costBreakdown}
 								expenses={expenses}
-								onAddExpense={(expense) =>
-									setExpenses((current) => [...current, expense])
-								}
-								onRemoveExpense={(expenseId) =>
-									setExpenses((current) =>
-										current.filter((expense) => expense.id !== expenseId),
-									)
-								}
+								onAddExpense={handleAddExpense}
+								onRemoveExpense={handleRemoveExpense}
 							/>
 						)}
 					</div>

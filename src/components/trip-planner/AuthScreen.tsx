@@ -10,6 +10,7 @@ import {
 	Phone,
 	User,
 } from "lucide-react";
+import { api } from "@/lib/api";
 import { AuthUser } from "@/types/trip";
 
 interface AuthScreenProps {
@@ -31,12 +32,12 @@ export function AuthScreen({
 	const [password, setPassword] = useState("");
 	const [error, setError] = useState("");
 
-	const authenticate = (event: FormEvent<HTMLFormElement>) => {
+	const authenticate = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		setError("");
 
-		if (!email.includes("@") || password.length < 6) {
-			setError("Enter a valid email and a password with at least 6 characters.");
+		if (!email.includes("@") || password.length < 8) {
+			setError("Enter a valid email and a password with at least 8 characters.");
 			return;
 		}
 
@@ -45,23 +46,25 @@ export function AuthScreen({
 			return;
 		}
 
-		onAuthenticated({
-			name: name.trim() || email.split("@")[0],
-			email,
-			phone,
-			address,
-			provider: "email",
-		});
-	};
-
-	const continueWithGoogle = () => {
-		onAuthenticated({
-			name: "Google Traveler",
-			email: "traveler@gmail.com",
-			phone: "",
-			address: "",
-			provider: "google",
-		});
+		try {
+			const user =
+				mode === "signup"
+					? await api.auth.signup({
+							name: name.trim(),
+							email,
+							phone,
+							address,
+							password,
+						})
+					: await api.auth.login(email, password);
+			onAuthenticated(user);
+		} catch (error) {
+			setError(
+				error instanceof Error
+					? error.message
+					: "Authentication failed. Please try again.",
+			);
+		}
 	};
 
 	return (
@@ -101,10 +104,9 @@ export function AuthScreen({
 							journeys with your travel group.
 						</p>
 						<div className="mt-6 rounded-2xl bg-slate-950 text-white p-5">
-							<p className="text-sm font-bold">Mock account experience</p>
+							<p className="text-sm font-bold">Secure account access</p>
 							<p className="mt-1 text-xs leading-relaxed text-slate-300">
-								This prototype stores account details only in this browser.
-								Real authentication will be connected to the Python backend.
+								Your account and trips are stored by the WanderSpark backend.
 							</p>
 						</div>
 					</section>
@@ -139,21 +141,6 @@ export function AuthScreen({
 							>
 								Sign up
 							</button>
-						</div>
-
-						<button
-							type="button"
-							onClick={continueWithGoogle}
-							className="mt-5 w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-3 text-sm font-bold text-slate-800 hover:bg-slate-50"
-						>
-							<Mail className="w-4 h-4 text-blue-700" />
-							Continue with Google (demo)
-						</button>
-
-						<div className="my-5 flex items-center gap-3 text-xs text-slate-400">
-							<span className="h-px flex-1 bg-slate-200" />
-							or use email
-							<span className="h-px flex-1 bg-slate-200" />
 						</div>
 
 						<form onSubmit={authenticate} className="space-y-4">
@@ -233,7 +220,7 @@ export function AuthScreen({
 									value={password}
 									onChange={(event) => setPassword(event.target.value)}
 									className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-blue-600"
-									placeholder="At least 6 characters"
+									placeholder="At least 8 characters"
 								/>
 							</label>
 

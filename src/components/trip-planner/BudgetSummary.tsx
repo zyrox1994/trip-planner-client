@@ -59,6 +59,15 @@ export function BudgetSummary({
 					</span>
 				</div>
 
+				<div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-900">
+					<span className="font-extrabold">Planning estimate:</span>{" "}
+					Costs based on curated hotel and meal figures may change. Accommodation:{" "}
+					{selectedHotel?.priceSource === "curated-estimate"
+						? "curated estimate"
+						: selectedHotel?.priceSource || "available estimate"}
+					.
+				</div>
+
 				<div className="space-y-3">
 					<div className="flex items-center justify-between p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-100">
 						<div>

@@ -12,6 +12,7 @@ import {
 	Wallet,
 } from "lucide-react";
 import { AuthUser, HistoricalTrip } from "@/types/trip";
+import { api } from "@/lib/api";
 
 interface TripHistoryProps {
 	user: AuthUser;
@@ -35,16 +36,18 @@ export function TripHistory({
 		setShareStatus("");
 
 		try {
+			const share = await api.sharing.create(trip.id);
+			const url = `${window.location.origin}/shared/${share.token}`;
 			if (navigator.share) {
 				await navigator.share({
 					title: `My ${trip.destination} trip`,
-					text,
+					text: `${text}\n${url}`,
 				});
 				setShareStatus("Trip shared.");
 				return;
 			}
 
-			await navigator.clipboard.writeText(text);
+			await navigator.clipboard.writeText(`${text}\n${url}`);
 			setShareStatus("Trip summary copied to your clipboard.");
 		} catch {
 			setShareStatus("Sharing was cancelled or unavailable.");

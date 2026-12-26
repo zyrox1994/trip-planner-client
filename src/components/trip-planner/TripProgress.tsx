@@ -10,12 +10,14 @@ import {
 	Timer,
 } from "lucide-react";
 import { Coordinates, ItineraryItem } from "@/types/trip";
+import { api } from "@/lib/api";
 import { getDistanceKm } from "@/utils/geo";
 
 interface TripProgressProps {
 	destinationName: string;
 	items: ItineraryItem[];
 	tripStarted: boolean;
+	tripId?: string | null;
 	onStartTrip: () => void;
 }
 
@@ -30,6 +32,7 @@ export function TripProgress({
 	destinationName,
 	items,
 	tripStarted,
+	tripId,
 	onStartTrip,
 }: TripProgressProps) {
 	const [currentLocation, setCurrentLocation] = useState<Coordinates | null>(
@@ -37,6 +40,9 @@ export function TripProgress({
 	);
 	const [locationError, setLocationError] = useState("");
 	const [isTracking, setIsTracking] = useState(false);
+	const [serverProgress, setServerProgress] = useState<Awaited<
+		ReturnType<typeof api.progress.get>
+	> | null>(null);
 	const [now, setNow] = useState<Date | null>(null);
 	const watchId = useRef<number | null>(null);
 
@@ -48,6 +54,13 @@ export function TripProgress({
 			window.clearInterval(timer);
 		};
 	}, []);
+
+	useEffect(() => {
+		if (!tripId) return;
+		void api.progress.get(tripId).then(setServerProgress).catch(() => {
+			setServerProgress(null);
+		});
+	}, [tripId]);
 
 	useEffect(() => {
 		return () => {
@@ -66,6 +79,19 @@ export function TripProgress({
 	}, [items, now]);
 
 	const progress = useMemo(() => {
+		if (serverProgress) {
+			const status = serverProgress.on_time_status
+				.replaceAll("_", " ")
+				.replace(/\b\w/g, (character) => character.toUpperCase());
+			return {
+				status,
+				detail:
+					serverProgress.next_stop_name
+						? `Next stop: ${serverProgress.next_stop_name}`
+						: "No upcoming itinerary stop.",
+				marginMinutes: serverProgress.margin_minutes,
+			};
+		}
 		if (!nextStop || !now) {
 			return {
 				status: "Preparing your live progress",
@@ -114,7 +140,7 @@ export function TripProgress({
 			detail: `Your next stop is ${nextStop.place.name} at ${nextStop.startTime}.`,
 			marginMinutes: availableMinutes,
 		};
-	}, [currentLocation, nextStop, now]);
+	}, [currentLocation, nextStop, now, serverProgress]);
 
 	const startTracking = () => {
 		setLocationError("");
@@ -125,11 +151,29 @@ export function TripProgress({
 
 		setIsTracking(true);
 		watchId.current = navigator.geolocation.watchPosition(
-			(position) =>
-				setCurrentLocation({
+			(position) => {
+				const coordinates = {
 					lat: position.coords.latitude,
 					lng: position.coords.longitude,
-				}),
+				};
+				setCurrentLocation(coordinates);
+				if (tripId) {
+					void api.progress
+						.location(tripId, {
+							latitude: coordinates.lat,
+							longitude: coordinates.lng,
+							accuracy_meters: position.coords.accuracy,
+							captured_at: new Date(
+								position.timestamp,
+							).toISOString(),
+						})
+						.catch(() => {
+							setLocationError(
+								"Location was read but could not be saved.",
+							);
+						});
+				}
+			},
 			(error) => {
 				setIsTracking(false);
 				setLocationError(

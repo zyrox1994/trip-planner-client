@@ -36,6 +36,14 @@ export function RouteComparison({
 			</div>
 
 			<div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+				{routes.length === 0 && (
+					<div className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 text-center">
+						<p className="font-extrabold text-slate-900">No routes available yet</p>
+						<p className="mt-1 text-sm text-slate-600">
+							Route options will appear after the destination catalog is refreshed.
+						</p>
+					</div>
+				)}
 				{routes.map((route) => {
 					const isSelected = route.id === selectedRouteId;
 					const hours = Math.floor(route.durationMinutes / 60);

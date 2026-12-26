@@ -27,6 +27,10 @@ export function StaysAndDining({
 					Compare the stay, nearby dining, and booking prices in one place.
 				</p>
 			</div>
+			<div className="flex flex-wrap gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+				<span className="font-extrabold">Price status:</span>
+				<span>Curated estimates are planning figures, not live availability or confirmed menu prices.</span>
+			</div>
 			<div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
 			{hotels.map((hotel) => {
 				const isSelected = hotel.id === selectedHotelId;
@@ -64,10 +68,27 @@ export function StaysAndDining({
 
 						<div className="p-5 space-y-4">
 							<div className="flex items-start justify-between gap-3">
-								<div>
+								<div className="min-w-0">
 									<h3 className="text-xl font-extrabold text-slate-950">
 										{hotel.name}
 									</h3>
+									<button
+										type="button"
+										onClick={() => onSelectHotel(hotel.id)}
+										className={`mt-3 inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+											isSelected
+												? "bg-emerald-600 text-white"
+												: "bg-indigo-600 text-white hover:bg-indigo-700"
+										}`}
+									>
+										{isSelected ? (
+											<>
+												<CheckCircle2 className="w-4 h-4" /> Selected
+											</>
+										) : (
+											"Select This Hotel"
+										)}
+									</button>
 								</div>
 								<div className="text-right shrink-0">
 									<div className="inline-flex items-center gap-1 text-xs font-bold text-amber-600 bg-amber-50 px-2 py-1 rounded-lg">
@@ -79,6 +100,11 @@ export function StaysAndDining({
 										<span className="text-[11px] font-normal text-slate-500">
 											/night
 										</span>
+									</p>
+									<p className="mt-1 text-[10px] font-bold uppercase tracking-wide text-slate-500">
+										{hotel.priceSource === "curated-estimate"
+											? "Curated estimate"
+											: hotel.priceSource || "Pricing estimate"}
 									</p>
 								</div>
 							</div>
@@ -147,32 +173,22 @@ export function StaysAndDining({
 													{rest.reviewSummary}
 												</p>
 											</div>
-											<span className="text-xs font-bold text-orange-700 shrink-0">
-												~₹{rest.avgCostPerPerson}/pax
-											</span>
+											<div className="shrink-0 text-right">
+												<span className="text-xs font-bold text-orange-700">
+													~₹{rest.avgCostPerPerson}/pax
+												</span>
+												<p className="mt-0.5 text-[9px] font-bold uppercase tracking-wide text-slate-500">
+													{rest.priceSource === "curated-estimate"
+														? "Curated estimate"
+														: rest.priceSource || "Pricing estimate"}
+												</p>
+											</div>
 										</div>
 									))}
 								</div>
 							</div>
 						</div>
 
-						<button
-							type="button"
-							onClick={() => onSelectHotel(hotel.id)}
-							className={`m-5 mt-0 w-[calc(100%-2.5rem)] py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition-all ${
-								isSelected
-									? "bg-emerald-600 text-white"
-									: "bg-indigo-600 text-white hover:bg-indigo-700"
-							}`}
-						>
-							{isSelected ? (
-								<>
-									<CheckCircle2 className="w-4 h-4" /> Selected for Trip Budget
-								</>
-							) : (
-								"Select This Hotel"
-							)}
-						</button>
 					</div>
 				);
 			})}

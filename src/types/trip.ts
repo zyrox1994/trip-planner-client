@@ -33,6 +33,11 @@ export interface Place {
 	googleMapsUrl: string;
 	imageUrl?: string;
 	imageUrls?: string[];
+	priceSource?: string;
+	priceVerifiedAt?: string;
+	exactAddress?: string;
+	primaryType?: string;
+	openingHours?: string;
 }
 
 export interface ItineraryItem {
@@ -79,6 +84,8 @@ export interface HotelBookingLink {
 
 export interface HotelOption extends Place {
 	pricePerNight: number;
+	priceSource?: string;
+	priceVerifiedAt?: string;
 	amenities: string[];
 	distanceFromCenterKm: number;
 	nearbyRestaurants: Place[];
@@ -99,6 +106,7 @@ export interface DestinationPreset {
 	hotels: HotelOption[];
 	routeOptions: RouteOption[];
 	itinerary: ItineraryItem[];
+	attractions?: Place[];
 }
 
 export interface CostBreakdown {
@@ -122,6 +130,7 @@ export interface ExpenseEntry {
 }
 
 export interface AuthUser {
+	id: string;
 	name: string;
 	email: string;
 	phone: string;
