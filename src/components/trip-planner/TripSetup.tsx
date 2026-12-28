@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
 	ArrowLeft,
@@ -108,6 +108,7 @@ interface TripSetupProps {
 	destinations: DestinationPreset[];
 	currentDest: DestinationPreset;
 	onSelectDestination: (dest: DestinationPreset) => void;
+	onSearchDestinations: (query: string) => Promise<DestinationPreset[]>;
 	onStartPlanning: () => void;
 	onBack: () => void;
 }
@@ -162,12 +163,20 @@ export function TripSetup({
 	destinations,
 	currentDest,
 	onSelectDestination,
+	onSearchDestinations,
 	onStartPlanning,
 	onBack,
 }: TripSetupProps) {
 	const copy = MODE_COPY[mode];
 	const [destinationQuery, setDestinationQuery] = useState("");
 	const [showAllDestinations, setShowAllDestinations] = useState(false);
+	const [searchState, setSearchState] = useState<{
+		query: string;
+		results: DestinationPreset[];
+		loading: boolean;
+		error: string;
+	}>({ query: "", results: [], loading: false, error: "" });
+	const query = destinationQuery.trim();
 	const filteredDestinations =
 		mode === "discover" &&
 		distanceRange !== "any" &&
@@ -178,20 +187,84 @@ export function TripSetup({
 						Number(distanceRange),
 				)
 			: destinations;
+	useEffect(() => {
+		let current = true;
+		if (query.length < 2) return;
+
+		const timeout = window.setTimeout(() => {
+			setSearchState({
+				query,
+				results: [],
+				loading: true,
+				error: "",
+			});
+			void onSearchDestinations(query)
+				.then((results) => {
+					if (current) {
+						setSearchState({
+							query,
+							results,
+							loading: false,
+							error: "",
+						});
+					}
+				})
+				.catch((error: unknown) => {
+					if (current) {
+						setSearchState({
+							query,
+							results: [],
+							loading: false,
+							error:
+								error instanceof Error
+									? error.message
+									: "Could not search places. Please try again.",
+						});
+					}
+				});
+		}, 300);
+
+		return () => {
+			current = false;
+			window.clearTimeout(timeout);
+		};
+	}, [onSearchDestinations, query]);
+
+	const isSearching =
+		query.length >= 2 &&
+		(searchState.query !== query || searchState.loading);
+	const searchError =
+		searchState.query === query ? searchState.error : "";
 	const searchedDestinations = useMemo(() => {
-		const query = destinationQuery.trim().toLowerCase();
-		if (!query) return filteredDestinations;
-		return filteredDestinations.filter((destination) =>
-			[
-				destination.destination,
-				destination.stateOrCountry,
-				destination.tagline,
-			].some((value) => value.toLowerCase().includes(query)),
+		const candidates = query
+			? searchState.query === query
+				? searchState.results
+				: []
+			: filteredDestinations;
+		if (
+			mode !== "discover" ||
+			distanceRange === "any" ||
+			!currentCoordinates
+		) {
+			return query.length === 1 ? [] : candidates;
+		}
+		return candidates.filter(
+			(destination) =>
+				getDistanceKm(currentCoordinates, destination.coordinates) <=
+				Number(distanceRange),
 		);
-	}, [destinationQuery, filteredDestinations]);
-	const visibleDestinations = showAllDestinations
-		? searchedDestinations
-		: searchedDestinations.slice(0, 8);
+	}, [
+		currentCoordinates,
+		distanceRange,
+		filteredDestinations,
+		mode,
+		query,
+		searchState,
+	]);
+	const visibleDestinations =
+		!query && showAllDestinations
+			? searchedDestinations
+			: searchedDestinations.slice(0, 8);
 
 	return (
 		<div className="min-h-screen bg-slate-50">
@@ -367,10 +440,22 @@ export function TripSetup({
 										setDestinationQuery(event.target.value);
 										setShowAllDestinations(false);
 									}}
-									placeholder="Search destination or state"
+									placeholder="Search an Indian city, town, village, or state"
 									className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
 								/>
 							</div>
+							<p className="mb-3 text-[11px] text-slate-500">
+								Search by place name or state. Settlement data from{" "}
+								<a
+									href="https://www.geonames.org/"
+									target="_blank"
+									rel="noreferrer"
+									className="underline underline-offset-2 hover:text-slate-700"
+								>
+									GeoNames (CC BY 4.0)
+								</a>
+								.
+							</p>
 							<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 								{visibleDestinations.map((dest) => {
 									const active = dest.id === currentDest.id;
@@ -413,17 +498,28 @@ export function TripSetup({
 											<p className="mt-2 text-xs text-slate-600 leading-relaxed">
 												{dest.tagline}
 											</p>
+											{dest.isSettlement && (
+												<p className="mt-2 text-[11px] font-medium text-amber-800">
+													Place listed; verified attractions and stay details
+													may be limited.
+												</p>
+											)}
 										</button>
 									);
 								})}
 								{searchedDestinations.length === 0 && (
 									<div className="sm:col-span-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-sm text-slate-600">
-										No destinations match your search or distance range. Try a
-										wider distance or search by another place or state.
+										{isSearching
+											? "Searching Indian settlements..."
+											: searchError
+												? searchError
+												: query.length === 1
+													? "Type at least two characters to search Indian settlements."
+													: "No places match your search. Try another place name or state."}
 									</div>
 								)}
 							</div>
-							{searchedDestinations.length > 8 && (
+							{!query && searchedDestinations.length > 8 && (
 								<button
 									type="button"
 									onClick={() => setShowAllDestinations((current) => !current)}

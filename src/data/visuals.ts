@@ -27,6 +27,8 @@ export const VISUALS = {
 		"https://images.unsplash.com/photo-1436491865332-7a61a109cc05?auto=format&fit=crop&w=1200&q=82",
 	flightWing:
 		"https://images.unsplash.com/photo-1540339832862-474599807836?auto=format&fit=crop&w=1200&q=82",
+	train:
+		"https://images.unsplash.com/photo-1474487548417-781cb71495f3?auto=format&fit=crop&w=1200&q=82",
 	jaipurFlight:
 		"https://images.unsplash.com/photo-1540962351504-03099e0a754b?auto=format&fit=crop&w=1200&q=82",
 	jaipurFlightAirport:

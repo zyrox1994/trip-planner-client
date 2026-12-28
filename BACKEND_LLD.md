@@ -45,7 +45,7 @@ flowchart TB
         subgraph Screens["Interactive React screens"]
             Welcome["Welcome<br/>4 planning entry paths"]
             Setup["Trip setup<br/>mood, travellers, budget,<br/>destination + distance range"]
-            Workspace["Planning workspace<br/>itinerary, stays/dining,<br/>routes, budget"]
+            Workspace["Planning workspace<br/>itinerary, hotels/resorts,<br/>routes, budget"]
             Progress["Trip progress<br/>location, timing,<br/>completion percentage"]
             Auth["Login / signup<br/>email + Google demo"]
             History["Trip history<br/>expenditure + sharing"]
@@ -54,7 +54,7 @@ flowchart TB
         ClientState["Client state<br/>screen, tab, selections,<br/>swaps, expenses, trip status"]
         APIAdapter["API adapter<br/>camelCase mapping,<br/>validation, error handling"]
         LocalFallback["localStorage fallback<br/>mock account/history only"]
-        Visuals["Next/Image + carousel<br/>stays, dining, routes"]
+        Visuals["Next/Image + carousel<br/>hotel photos, routes"]
     end
 
     subgraph Edge["API edge / FastAPI"]
@@ -173,7 +173,8 @@ Current responsibilities:
 - `TripWelcome`: planning entry point
 - `TripSetup`: mood, traveler profile, budget, destination, and distance-from-location filtering
 - `ItineraryTimeline`: grouped itinerary cards and smart swap UI
-- `StaysAndDining`: hotel selection, dining details, and image carousel
+- `StaysAndDining`: hotel/resort comparison, photo carousel, and
+  itinerary-aware stay selection
 - `RouteComparison`: route selection and image carousel
 - `ImageCarousel`: image navigation, indicators, and full-screen photo viewer
 - `TripProgress`: browser geolocation and schedule status
@@ -364,6 +365,7 @@ Response:
 | GET | `/api/v1/destinations/{destination_id}/hotels` | Public | Hotel options |
 | GET | `/api/v1/destinations/{destination_id}/routes` | Public | Route options |
 | GET | `/api/v1/destinations/{destination_id}/itinerary` | Public | Template itinerary |
+| GET | `/api/v1/destinations/places/{place_type}/{place_id}/photos/{photo_index}` | Public | Proxied Google Places photo |
 
 Query parameters for list:
 
@@ -417,12 +419,24 @@ The backend creates:
 | Method | Endpoint | Auth | Purpose |
 | --- | --- | --- | --- |
 | GET | `/api/v1/trips/{trip_id}/itinerary` | Member | Ordered itinerary |
+| POST | `/api/v1/trips/{trip_id}/itinerary/draft` | Member | Generate an AI itinerary or readjust it around a selected place |
+| POST | `/api/v1/trips/{trip_id}/itinerary/swap-options` | Member | Generate AI swap suggestions from the destination catalog |
+| POST | `/api/v1/trips/{trip_id}/itinerary` | Member | Add an itinerary stop |
+| PUT | `/api/v1/trips/{trip_id}/itinerary` | Member | Replace all stops atomically with a validated itinerary |
 | PATCH | `/api/v1/trips/{trip_id}/itinerary/{item_id}` | Member | Update time, notes, place |
-| POST | `/api/v1/trips/{trip_id}/itinerary/{item_id}/swap` | Member | Apply first smart alternative |
-| POST | `/api/v1/trips/{trip_id}/itinerary/{item_id}/restore` | Member | Restore original place |
-| POST | `/api/v1/trips/{trip_id}/itinerary/regenerate` | Member | Regenerate based on setup |
+| DELETE | `/api/v1/trips/{trip_id}/itinerary/{item_id}` | Member | Remove an itinerary stop |
 
-The `restore` endpoint is explicit. It should not infer restoration from UI state.
+Swap suggestions must refer to places in the destination catalog. The user can
+replace only the selected stop or request an AI-generated full-itinerary
+readjustment around the selected place.
+Itinerary stop responses include available place photos and provider
+attributions; the backend serves those photos without exposing the Places API
+key to the client.
+Itinerary cards keep essential schedule and place information visible, with
+full stop details in the place modal. Selecting another hotel lets the user
+either replace the itinerary's stay entries or request an AI readjustment.
+Hotel photos use the same lazy metadata and backend photo-proxy flow as
+itinerary place photos.
 
 ### 6.5 Hotels and routes
 

@@ -2,13 +2,36 @@
 
 import { useState } from "react";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight, Maximize2, X } from "lucide-react";
+import {
+	ChevronLeft,
+	ChevronRight,
+	ImageOff,
+	Maximize2,
+	X,
+} from "lucide-react";
 
 interface ImageCarouselProps {
 	images: string[];
 	alt: string;
 	sizes: string;
 	aspectClassName: string;
+}
+
+function PhotoPlaceholder({
+	className,
+	label,
+}: {
+	className: string;
+	label: string;
+}) {
+	return (
+		<div
+			className={`${className} flex flex-col items-center justify-center gap-2 bg-slate-100 text-slate-500`}
+		>
+			<ImageOff className="h-7 w-7" aria-hidden="true" />
+			<p className="text-sm font-semibold">{label}</p>
+		</div>
+	);
 }
 
 export function ImageCarousel({
@@ -19,11 +42,22 @@ export function ImageCarousel({
 }: ImageCarouselProps) {
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [isExpanded, setIsExpanded] = useState(false);
+	const [failedImages, setFailedImages] = useState<string[]>([]);
 
 	if (images.length === 0) {
-		return <div className={`${aspectClassName} bg-slate-100`} />;
+		return (
+			<PhotoPlaceholder
+				className={aspectClassName}
+				label="No photos available"
+			/>
+		);
 	}
 
+	const activeImage = images[activeIndex] ?? images[0];
+	const activeImageFailed = failedImages.includes(activeImage);
+	const isPlacePhotoProxy = activeImage.includes(
+		"/api/v1/destinations/places/",
+	);
 	const showPrevious = () => {
 		setActiveIndex((current) =>
 			current === 0 ? images.length - 1 : current - 1,
@@ -40,24 +74,31 @@ export function ImageCarousel({
 				className={`relative ${aspectClassName} bg-slate-100 overflow-hidden`}
 				aria-label={`${alt} image carousel`}
 			>
-				{images.map((image, index) => (
-					<div
-						key={image}
-						className={`absolute inset-0 transition-opacity duration-300 ${
-							index === activeIndex ? "opacity-100" : "opacity-0"
-						}`}
-						aria-hidden={index !== activeIndex}
-					>
+				{activeImageFailed ? (
+					<PhotoPlaceholder
+						className="absolute inset-0"
+						label="Photo unavailable"
+					/>
+				) : (
+					<div className="absolute inset-0">
 						<Image
-							src={image}
-							alt={index === activeIndex ? alt : ""}
+							src={activeImage}
+							alt={alt}
 							fill
 							sizes={sizes}
 							className="object-cover"
-							priority={index === activeIndex}
+							unoptimized={isPlacePhotoProxy}
+							priority
+							onError={() =>
+								setFailedImages((current) =>
+									current.includes(activeImage)
+										? current
+										: [...current, activeImage],
+								)
+							}
 						/>
 					</div>
-				))}
+				)}
 
 				{images.length > 1 && (
 					<>
@@ -127,13 +168,21 @@ export function ImageCarousel({
 						<X className="w-5 h-5" />
 					</button>
 					<div className="relative w-full max-w-6xl aspect-[16/10]">
-						<Image
-							src={images[activeIndex]}
-							alt={alt}
-							fill
-							sizes="100vw"
-							className="object-contain"
-						/>
+						{activeImageFailed ? (
+							<PhotoPlaceholder
+								className="h-full w-full"
+								label="Photo unavailable"
+							/>
+						) : (
+							<Image
+								src={activeImage}
+								alt={alt}
+								fill
+								sizes="100vw"
+								className="object-contain"
+								unoptimized={isPlacePhotoProxy}
+							/>
+						)}
 						{images.length > 1 && (
 							<>
 								<button

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
 	Clock,
@@ -8,11 +8,15 @@ import {
 	Hotel,
 	Car,
 	MapPin,
+	Navigation,
 	Wallet,
 	SlidersHorizontal,
 } from "lucide-react";
 import { MOCK_DESTINATIONS } from "@/data/mockTripData";
 import { api } from "@/lib/api";
+import type {
+	ItinerarySwapOption,
+} from "@/lib/api";
 import {
 	CostBreakdown,
 	Coordinates,
@@ -22,11 +26,16 @@ import {
 	AuthUser,
 	HistoricalTrip,
 	ItineraryItem,
-	Place,
 	TravelerProfile,
 	TripMood,
 } from "@/types/trip";
-import { getDistanceKm } from "@/utils/geo";
+import {
+	getDistanceKm,
+	getStopVisitKey,
+	isTrackableStop,
+	MAX_STOP_LOCATION_ACCURACY_METERS,
+	STOP_ARRIVAL_RADIUS_KM,
+} from "@/utils/geo";
 import { TripHeader } from "./TripHeader";
 import { TripSetup } from "./TripSetup";
 import { TripWelcome } from "./TripWelcome";
@@ -77,13 +86,6 @@ const DEFAULT_HISTORY: HistoricalTrip[] = [
 	},
 ];
 
-function parseScheduleTime(time: string) {
-	const [hours, minutes] = time.split(":").map(Number);
-	const date = new Date();
-	date.setHours(hours, minutes, 0, 0);
-	return date;
-}
-
 export default function TripPlannerApp() {
 	const [screen, setScreen] = useState<AppScreen>("welcome");
 	const [planningMode, setPlanningMode] = useState<PlanningMode>("discover");
@@ -107,10 +109,23 @@ export default function TripPlannerApp() {
 	const [selectedRouteId, setSelectedRouteId] = useState<string>(
 		MOCK_DESTINATIONS[0].routeOptions[0].id,
 	);
-	const [swappedPlaces, setSwappedPlaces] = useState<Record<string, Place>>({});
+	const [swapOptionsByItemId, setSwapOptionsByItemId] = useState<
+		Record<string, ItinerarySwapOption[]>
+	>({});
+	const [loadingSwapItemId, setLoadingSwapItemId] = useState<string | null>(
+		null,
+	);
 	const [expenses, setExpenses] = useState<ExpenseEntry[]>([]);
 	const [tripStarted, setTripStarted] = useState(false);
-	const [now, setNow] = useState<Date | null>(null);
+	const [currentLocation, setCurrentLocation] = useState<Coordinates | null>(
+		null,
+	);
+	const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<
+		number | null
+	>(null);
+	const [isLocationTracking, setIsLocationTracking] = useState(false);
+	const [tripLocationError, setTripLocationError] = useState("");
+	const [visitedStopIds, setVisitedStopIds] = useState<string[]>([]);
 	const [authMode, setAuthMode] = useState<"login" | "signup">("login");
 	const [authUser, setAuthUser] = useState<AuthUser | null>(null);
 	const [history, setHistory] = useState<HistoricalTrip[]>(DEFAULT_HISTORY);
@@ -122,6 +137,16 @@ export default function TripPlannerApp() {
 	const [apiError, setApiError] = useState("");
 	const [isGeneratingDraft, setIsGeneratingDraft] = useState(false);
 	const [autoDraftStarted, setAutoDraftStarted] = useState(false);
+	const [draftGenerationFailed, setDraftGenerationFailed] = useState(false);
+	const [shouldAutoGenerateItinerary, setShouldAutoGenerateItinerary] =
+		useState(false);
+	const [resumeWorkspaceAfterAuth, setResumeWorkspaceAfterAuth] =
+		useState(false);
+	const initialDraftInFlight = useRef(false);
+	const locationWatchId = useRef<number | null>(null);
+	const lastLocationPostedAt = useRef(0);
+	const visitedStopIdsRef = useRef<Set<string>>(new Set());
+	const trackableStopsRef = useRef<ItineraryItem[]>([]);
 
 	useEffect(() => {
 		const timer = window.setTimeout(() => {
@@ -154,7 +179,7 @@ export default function TripPlannerApp() {
 							return fallback
 								? {
 										...destination,
-										itinerary: fallback.itinerary,
+										itinerary: [],
 										hotels: fallback.hotels,
 										routeOptions: fallback.routeOptions,
 									}
@@ -170,11 +195,10 @@ export default function TripPlannerApp() {
 	}, []);
 
 	useEffect(() => {
-		const initialUpdate = window.setTimeout(() => setNow(new Date()), 0);
-		const timer = window.setInterval(() => setNow(new Date()), 60_000);
 		return () => {
-			window.clearTimeout(initialUpdate);
-			window.clearInterval(timer);
+			if (locationWatchId.current !== null && navigator.geolocation) {
+				navigator.geolocation.clearWatch(locationWatchId.current);
+			}
 		};
 	}, []);
 
@@ -193,11 +217,22 @@ export default function TripPlannerApp() {
 	}, [travelerProfile, groupSize]);
 
 	const selectedHotel = useMemo(() => {
+		const plannedStay = serverItinerary.find(
+			(item) => item.type === "stay",
+		);
+		const hotelFromItinerary = plannedStay
+			? currentDest.hotels.find(
+				(hotel) =>
+					hotel.name.toLocaleLowerCase() ===
+					plannedStay?.place.name.toLocaleLowerCase(),
+				)
+			: undefined;
+		if (plannedStay) return hotelFromItinerary;
 		return (
 			currentDest.hotels.find((hotel) => hotel.id === selectedHotelId) ||
 			currentDest.hotels[0]
 		);
-	}, [currentDest, selectedHotelId]);
+	}, [currentDest, selectedHotelId, serverItinerary]);
 
 	const selectedRoute = useMemo(() => {
 		return (
@@ -206,36 +241,141 @@ export default function TripPlannerApp() {
 		);
 	}, [currentDest, selectedRouteId]);
 
-	const resolvedItinerary = useMemo(() => {
-		return serverItinerary.map((item) => {
-			const replacement = swappedPlaces[item.id];
-			if (!replacement) return item;
-			return {
-				...item,
-				place: replacement,
-				estimatedCost: replacement.avgCostPerPerson * effectiveTravelers,
-			};
-		});
-	}, [currentDest, serverItinerary, swappedPlaces, effectiveTravelers]);
+	const resolvedItinerary = serverItinerary;
+	const trackableStops = useMemo(
+		() => resolvedItinerary.filter(isTrackableStop),
+		[resolvedItinerary],
+	);
+	useEffect(() => {
+		trackableStopsRef.current = trackableStops;
+	}, [trackableStops]);
+
+	const stopLocationTracking = () => {
+		if (locationWatchId.current !== null && navigator.geolocation) {
+			navigator.geolocation.clearWatch(locationWatchId.current);
+			locationWatchId.current = null;
+		}
+		setIsLocationTracking(false);
+	};
+
+	const handleStartTrip = () => {
+		setActiveTab("progress");
+		setTripLocationError("");
+		if (trackableStops.length === 0) {
+			setTripLocationError(
+				"Your itinerary does not have any stops with usable map locations to track.",
+			);
+			return;
+		}
+		if (!navigator.geolocation) {
+			setTripLocationError("Location tracking is not supported by this browser.");
+			return;
+		}
+		if (locationWatchId.current !== null) {
+			setIsLocationTracking(true);
+			return;
+		}
+
+		locationWatchId.current = navigator.geolocation.watchPosition(
+			(position) => {
+				const coordinates = {
+					lat: position.coords.latitude,
+					lng: position.coords.longitude,
+				};
+				const accuracy = position.coords.accuracy;
+				setCurrentLocation(coordinates);
+				setLocationAccuracyMeters(accuracy);
+				setTripStarted(true);
+
+				if (accuracy <= MAX_STOP_LOCATION_ACCURACY_METERS) {
+					const newlyVisited = trackableStopsRef.current.filter(
+						(stop) =>
+							!visitedStopIdsRef.current.has(getStopVisitKey(stop)) &&
+							getDistanceKm(coordinates, stop.place.coordinates) <=
+								STOP_ARRIVAL_RADIUS_KM,
+					);
+					if (newlyVisited.length > 0) {
+						const updated = new Set(visitedStopIdsRef.current);
+						newlyVisited.forEach((stop) =>
+							updated.add(getStopVisitKey(stop)),
+						);
+						visitedStopIdsRef.current = updated;
+						setVisitedStopIds(Array.from(updated));
+					}
+				}
+
+				if (
+					currentTripId &&
+					Date.now() - lastLocationPostedAt.current >= 60_000
+				) {
+					lastLocationPostedAt.current = Date.now();
+					void api.progress
+						.location(currentTripId, {
+							latitude: coordinates.lat,
+							longitude: coordinates.lng,
+							accuracy_meters: accuracy,
+							captured_at: new Date(position.timestamp).toISOString(),
+						})
+						.catch(() => {
+							setTripLocationError(
+								"Location is active, but the latest sample could not be saved.",
+							);
+						});
+				}
+			},
+			(error) => {
+				stopLocationTracking();
+				setTripLocationError(
+					error.code === error.PERMISSION_DENIED
+						? "Location permission was denied. Enable it in browser settings to track visits."
+						: "We could not read your location. Check your device location settings.",
+				);
+			},
+			{ enableHighAccuracy: true, timeout: 15_000, maximumAge: 10_000 },
+		);
+		setIsLocationTracking(true);
+	};
 
 	const handleSelectMode = (mode: PlanningMode) => {
 		setPlanningMode(mode);
 		setScreen("setup");
 	};
 
+	const searchDestinations = useCallback(
+		(query: string) => api.searchDestinations(query),
+		[],
+	);
+
 	const handleSelectDestination = async (
 		destination: DestinationPreset,
 	) => {
+		stopLocationTracking();
+		setTripStarted(false);
+		setCurrentLocation(null);
+		setLocationAccuracyMeters(null);
+		setTripLocationError("");
+		visitedStopIdsRef.current = new Set();
+		setVisitedStopIds([]);
+		setDestinations((current) =>
+			current.some((item) => item.id === destination.id)
+				? current
+				: [destination, ...current],
+		);
 		setSelectedDestId(destination.id);
 		setCurrentTripId(null);
 		setServerItinerary([]);
-		setSwappedPlaces({});
+		setSwapOptionsByItemId({});
+		setOwnerMemberId(null);
 		setTripStarted(false);
 		setSelectedHotelId(destination.hotels[0]?.id || "");
 		setSelectedRouteId(destination.routeOptions[0]?.id || "");
 		setAutoDraftStarted(false);
+		setDraftGenerationFailed(false);
 		try {
-			const detail = await api.destinationDetail(destination.id);
+			const detail = await api.destinationDetail(
+				destination.id,
+				destination.routeOptions,
+			);
 			setDestinations((current) =>
 				current.map((item) =>
 					item.id === destination.id
@@ -308,6 +448,14 @@ export default function TripPlannerApp() {
 
 	const handleStartPlanning = () => {
 		setActiveTab(planningMode === "road_trip" ? "routes" : "itinerary");
+		setAutoDraftStarted(false);
+		setShouldAutoGenerateItinerary(true);
+		if (!authUser) {
+			setResumeWorkspaceAfterAuth(true);
+			setAuthMode("signup");
+			setScreen("auth");
+			return;
+		}
 		setScreen("workspace");
 	};
 
@@ -318,7 +466,12 @@ export default function TripPlannerApp() {
 		} catch {
 			setHistory([]);
 		}
-		setScreen("history");
+		if (resumeWorkspaceAfterAuth) {
+			setResumeWorkspaceAfterAuth(false);
+			setScreen("workspace");
+		} else {
+			setScreen("history");
+		}
 	};
 
 	const handleOpenHistory = async () => {
@@ -356,36 +509,19 @@ export default function TripPlannerApp() {
 				members.find((member) => member.role === "owner")?.id || null,
 			);
 
-			if (!currentTripId) {
-				for (const item of resolvedItinerary) {
-					await api.itinerary.create(trip.id, {
-						day_number: item.dayNumber,
-						sequence_order: item.sequenceOrder,
-						item_type: item.type,
-						start_time: item.startTime,
-						end_time: item.endTime,
-						place_name: item.place.name,
-						estimated_cost: item.estimatedCost,
-						notes: item.notes,
-					});
-				}
-			} else {
-				for (const item of serverItinerary) {
-					await api.itinerary.delete(trip.id, item.id);
-				}
-				for (const item of resolvedItinerary) {
-					await api.itinerary.create(trip.id, {
-						day_number: item.dayNumber,
-						sequence_order: item.sequenceOrder,
-						item_type: item.type,
-						start_time: item.startTime,
-						end_time: item.endTime,
-						place_name: item.place.name,
-						estimated_cost: item.estimatedCost,
-						notes: item.notes,
-					});
-				}
-			}
+			await api.itinerary.replace(
+				trip.id,
+				resolvedItinerary.map((item) => ({
+					day_number: item.dayNumber,
+					sequence_order: item.sequenceOrder,
+					item_type: item.type,
+					start_time: item.startTime,
+					end_time: item.endTime,
+					place_name: item.place.name,
+					estimated_cost: item.estimatedCost,
+					notes: item.notes,
+				})),
+			);
 
 			setServerItinerary(
 				await api.itinerary.list(trip.id, effectiveTravelers),
@@ -411,208 +547,228 @@ export default function TripPlannerApp() {
 		saveCurrentTrip();
 	};
 
-	const handleSmartSwap = async (item: ItineraryItem) => {
-		let alternatives: Place[] = [];
-		if (item.type === "activity") {
-			alternatives = (currentDest.attractions || []).filter(
-				(place) => place.name !== item.place.name,
-		 );
-		} else if (
-			item.type === "breakfast" ||
-			item.type === "lunch" ||
-			item.type === "dinner" ||
-			item.type === "snack"
-		) {
-			alternatives =
-				currentDest.hotels.flatMap((hotel) => hotel.nearbyRestaurants)
-					.filter((place) => place.name !== item.place.name)
-					.slice(0, 8);
-		} else if (item.type === "stay") {
-			alternatives = currentDest.hotels
-				.filter((hotel) => hotel.name !== item.place.name)
-				.map((hotel) => hotel as Place);
-		}
-
-		if (alternatives.length === 0) {
-			setApiError("No suitable AI alternative is available for this stop.");
+	const handleRequestSmartSwap = async (item: ItineraryItem) => {
+		if (!currentTripId || item.type === "transit") {
+			setApiError("Save the trip before requesting AI swap suggestions.");
 			return;
 		}
 
-		const alternative = alternatives[0];
-		const readjust = window.confirm(
-			`Replace "${item.place.name}" with "${alternative.name}"?\n\nAdjust the entire itinerary around this swap using AI?`,
-		);
-		if (!readjust) return;
-
 		setApiError("");
-		setIsGeneratingDraft(true);
+		setLoadingSwapItemId(item.id);
+		setSwapOptionsByItemId((current) => ({
+			...current,
+			[item.id]: [],
+		}));
 		try {
-			let tripId = currentTripId;
-			if (!tripId) {
-				if (!authUser) {
-					setAuthMode("signup");
-					setScreen("auth");
-					throw new Error("Sign in before adjusting the itinerary.");
-				}
-				const trip = await api.trips.create({
-					destination_id: currentDest.id,
-					title: `${currentDest.destination} trip`,
-					planning_mode: planningMode,
-					mood: selectedMood,
-					traveler_profile: travelerProfile,
-					group_size: effectiveTravelers,
-					total_budget_inr: totalBudget,
-				});
-				tripId = trip.id;
-				setCurrentTripId(trip.id);
-			}
-
-			const draft = await api.itinerary.draft(tripId, item.place.name);
-			for (const existing of serverItinerary) {
-				await api.itinerary.delete(tripId, existing.id);
-			}
-			for (const draftItem of draft.items) {
-				await api.itinerary.create(tripId, draftItem);
-			}
-			setServerItinerary(
-				await api.itinerary.list(tripId, effectiveTravelers),
+			const options = await api.itinerary.swapOptions(
+				currentTripId,
+				item.type,
+				item.place.name,
 			);
-			setSwappedPlaces({
-				...swappedPlaces,
-				[item.id]: alternative,
-			});
+			setSwapOptionsByItemId((current) => ({
+				...current,
+				[item.id]: options,
+			}));
 		} catch (error) {
 			setApiError(
 				error instanceof Error
 					? error.message
-					: "Could not readjust the itinerary.",
+					: "Could not generate AI swap suggestions.",
 			);
 		} finally {
-			setIsGeneratingDraft(false);
+			setLoadingSwapItemId(null);
 		}
 	};
 
-	const handleGenerateDraft = async (applyImmediately = false) => {
+	const handleApplySwap = async (
+		item: ItineraryItem,
+		option: ItinerarySwapOption,
+		adjustEntireItinerary: boolean,
+	) => {
+		if (!currentTripId || item.type === "transit") {
+			setApiError("Save the trip before changing its itinerary.");
+			return;
+		}
+
 		setApiError("");
-		setItineraryDraft(null);
 		setIsGeneratingDraft(true);
 		try {
-			let tripId = currentTripId;
-			if (!tripId) {
-				if (!authUser) {
-					setAuthMode("signup");
-					setScreen("auth");
-					throw new Error("Sign in before generating an AI itinerary.");
-				}
-
-				const trip = await api.trips.create({
-					destination_id: currentDest.id,
-					title: `${currentDest.destination} trip`,
-					planning_mode: planningMode,
-					mood: selectedMood,
-					traveler_profile: travelerProfile,
-					group_size: effectiveTravelers,
-					total_budget_inr: totalBudget,
+			if (adjustEntireItinerary) {
+				const draft = await api.itinerary.draft(currentTripId, {
+					placeName: item.place.name,
+					replacementPlaceName: option.place_name,
+					replacementPlaceId: option.place_id,
+					itemType: item.type,
 				});
-				tripId = trip.id;
-				setCurrentTripId(trip.id);
-
-				const members = await api.trips.members(trip.id);
-				setOwnerMemberId(
-					members.find((member) => member.role === "owner")?.id || null,
-				);
-
-				for (const item of resolvedItinerary) {
-					await api.itinerary.create(trip.id, {
-						day_number: item.dayNumber,
-						sequence_order: item.sequenceOrder,
-						item_type: item.type,
-						start_time: item.startTime,
-						end_time: item.endTime,
-						place_name: item.place.name,
-						estimated_cost: item.estimatedCost,
-						notes: item.notes,
-					});
-				}
-				setServerItinerary(
-					await api.itinerary.list(trip.id, effectiveTravelers),
-				);
-			}
-
-			if (!tripId) throw new Error("Could not create the trip.");
-			const draft = await api.itinerary.draft(tripId);
-			if (applyImmediately) {
-				for (const existing of serverItinerary) {
-					await api.itinerary.delete(tripId, existing.id);
-				}
-				for (const draftItem of draft.items) {
-					await api.itinerary.create(tripId, draftItem);
-				}
-				setServerItinerary(
-					await api.itinerary.list(tripId, effectiveTravelers),
-				);
-				setItineraryDraft(null);
+				await api.itinerary.replace(currentTripId, draft.items);
 			} else {
-				setItineraryDraft(draft);
-			}
-		} catch (error) {
-			setApiError(
-				error instanceof Error
-					? error.message
-					: "Could not generate the AI itinerary draft.",
-			);
-		} finally {
-			setIsGeneratingDraft(false);
-		}
-	};
-
-	const handleApplyDraft = async () => {
-		if (!currentTripId || !itineraryDraft) return;
-
-		setApiError("");
-		setIsGeneratingDraft(true);
-		try {
-			for (const item of serverItinerary) {
-				await api.itinerary.delete(currentTripId, item.id);
-			}
-
-			for (const item of itineraryDraft.items) {
-				await api.itinerary.create(currentTripId, item);
+				await api.itinerary.update(currentTripId, item.id, {
+					place_name: option.place_name,
+				});
 			}
 
 			setServerItinerary(
 				await api.itinerary.list(currentTripId, effectiveTravelers),
 			);
-			setItineraryDraft(null);
-			setSwappedPlaces({});
+			setSwapOptionsByItemId((current) => {
+				const updated = { ...current };
+				delete updated[item.id];
+				return updated;
+			});
 		} catch (error) {
 			setApiError(
 				error instanceof Error
 					? error.message
-					: "Could not apply the AI itinerary draft.",
+					: "Could not apply the selected itinerary swap.",
 			);
 		} finally {
 			setIsGeneratingDraft(false);
 		}
 	};
 
+	const handleSelectHotel = async (
+		hotelId: string,
+		adjustEntireItinerary: boolean,
+	) => {
+		const hotel = currentDest.hotels.find((option) => option.id === hotelId);
+		if (!hotel) {
+			setApiError("That stay option is no longer available.");
+			return;
+		}
+
+		setApiError("");
+		setIsGeneratingDraft(true);
+		try {
+			const currentStay = resolvedItinerary.find(
+				(item) => item.type === "stay",
+			);
+			if (adjustEntireItinerary) {
+				if (!currentTripId || !currentStay) {
+					throw new Error(
+						"Generate an itinerary before asking AI to re-plan it around a new stay.",
+					);
+				}
+				const draft = await api.itinerary.draft(currentTripId, {
+					placeName: currentStay.place.name,
+					replacementPlaceName: hotel.name,
+					replacementPlaceId: hotel.id,
+					itemType: "stay",
+				});
+				await api.itinerary.replace(currentTripId, draft.items);
+			} else if (currentTripId && currentStay) {
+				await api.itinerary.replace(
+					currentTripId,
+					resolvedItinerary.map((item) => ({
+						day_number: item.dayNumber,
+						sequence_order: item.sequenceOrder,
+						item_type: item.type,
+						start_time: item.startTime,
+						end_time: item.endTime,
+						place_name:
+							item.type === "stay" ? hotel.name : item.place.name,
+						estimated_cost: item.estimatedCost,
+						notes: item.notes,
+					})),
+				);
+			}
+
+			setSelectedHotelId(hotel.id);
+			if (currentTripId && (currentStay || adjustEntireItinerary)) {
+				setServerItinerary(
+					await api.itinerary.list(currentTripId, effectiveTravelers),
+				);
+			}
+		} catch (error) {
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not update the selected stay.",
+			);
+		} finally {
+			setIsGeneratingDraft(false);
+		}
+	};
+
+	const handleGenerateInitialItinerary = useCallback(async () => {
+		if (initialDraftInFlight.current) return;
+		initialDraftInFlight.current = true;
+		setApiError("");
+		setDraftGenerationFailed(false);
+		setIsGeneratingDraft(true);
+		try {
+			let tripId = currentTripId;
+			if (!tripId) {
+				if (!authUser) {
+					throw new Error("Sign in before generating an AI itinerary.");
+				}
+				const trip = await api.trips.create({
+					destination_id: currentDest.id,
+					title: `${currentDest.destination} trip`,
+					planning_mode: planningMode,
+					mood: selectedMood,
+					traveler_profile: travelerProfile,
+					group_size: effectiveTravelers,
+					total_budget_inr: totalBudget,
+				});
+				tripId = trip.id;
+				setCurrentTripId(trip.id);
+				const members = await api.trips.members(trip.id);
+				setOwnerMemberId(
+					members.find((member) => member.role === "owner")?.id || null,
+				);
+			}
+
+			const draft = await api.itinerary.draft(tripId);
+			await api.itinerary.replace(tripId, draft.items);
+			setServerItinerary(
+				await api.itinerary.list(tripId, effectiveTravelers),
+			);
+		} catch (error) {
+			setDraftGenerationFailed(true);
+			setApiError(
+				error instanceof Error
+					? error.message
+					: "Could not generate your AI itinerary.",
+			);
+		} finally {
+			initialDraftInFlight.current = false;
+			setIsGeneratingDraft(false);
+		}
+	}, [
+		authUser,
+		currentDest,
+		currentTripId,
+		effectiveTravelers,
+		planningMode,
+		selectedMood,
+		totalBudget,
+		travelerProfile,
+	]);
+
 	useEffect(() => {
 		if (
+			shouldAutoGenerateItinerary &&
 			screen === "workspace" &&
 			authUser &&
 			!autoDraftStarted &&
 			!isGeneratingDraft &&
 			serverItinerary.length === 0
 		) {
-			setAutoDraftStarted(true);
-			void handleGenerateDraft(true);
+			const timer = window.setTimeout(() => {
+				setAutoDraftStarted(true);
+				void handleGenerateInitialItinerary();
+			}, 0);
+			return () => window.clearTimeout(timer);
 		}
+		return;
 	}, [
 		screen,
 		authUser,
+		shouldAutoGenerateItinerary,
 		autoDraftStarted,
 		isGeneratingDraft,
 		serverItinerary.length,
+		handleGenerateInitialItinerary,
 	]);
 
 	const handleAddExpense = async (expense: ExpenseEntry) => {
@@ -714,20 +870,13 @@ export default function TripPlannerApp() {
 		};
 	})();
 
-	const completionPercent = (() => {
-		if (!tripStarted || !now || resolvedItinerary.length === 0) return 0;
-		const firstStart = parseScheduleTime(resolvedItinerary[0].startTime);
-		const lastEnd = parseScheduleTime(
-			resolvedItinerary[resolvedItinerary.length - 1].endTime,
-		);
-		if (now.getTime() <= firstStart.getTime()) return 0;
-		if (now.getTime() >= lastEnd.getTime()) return 100;
-		return Math.round(
-			((now.getTime() - firstStart.getTime()) /
-				(lastEnd.getTime() - firstStart.getTime())) *
-				100,
-		);
-	})();
+	const visitedStopCount = trackableStops.filter((stop) =>
+		visitedStopIds.includes(getStopVisitKey(stop)),
+	).length;
+	const completionPercent =
+		tripStarted && trackableStops.length > 0
+			? Math.round((visitedStopCount / trackableStops.length) * 100)
+			: 0;
 
 	const tabs: {
 		id: ActiveTab;
@@ -743,7 +892,7 @@ export default function TripPlannerApp() {
 		},
 		{
 			id: "stays",
-			label: "Stays & dining",
+			label: "Hotels & resorts",
 			mobileLabel: "Stays",
 			icon: <Hotel className="w-4 h-4" />,
 		},
@@ -789,7 +938,15 @@ export default function TripPlannerApp() {
 		return (
 			<AuthScreen
 				initialMode={authMode}
-				onBack={() => setScreen("welcome")}
+				onBack={() => {
+					if (resumeWorkspaceAfterAuth) {
+						setResumeWorkspaceAfterAuth(false);
+						setShouldAutoGenerateItinerary(false);
+						setScreen("setup");
+					} else {
+						setScreen("welcome");
+					}
+				}}
 				onAuthenticated={handleAuthenticated}
 			/>
 		);
@@ -833,6 +990,7 @@ export default function TripPlannerApp() {
 				destinations={destinations}
 				currentDest={currentDest}
 				onSelectDestination={handleSelectDestination}
+				onSearchDestinations={searchDestinations}
 				onStartPlanning={handleStartPlanning}
 				onBack={() => setScreen("welcome")}
 			/>
@@ -869,7 +1027,8 @@ export default function TripPlannerApp() {
 							<button
 								type="button"
 								onClick={() => setScreen("setup")}
-								className="inline-flex min-h-11 items-center justify-center gap-2 border border-slate-300 text-slate-700 rounded-xl px-4 py-2.5 text-sm font-bold hover:bg-slate-50"
+								disabled={isGeneratingDraft}
+								className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
 							>
 								<SlidersHorizontal className="w-4 h-4 shrink-0" />
 								<span className="whitespace-nowrap">Edit trip setup</span>
@@ -877,10 +1036,30 @@ export default function TripPlannerApp() {
 							<button
 								type="button"
 								onClick={handleSaveCurrentTrip}
-								className="inline-flex min-h-11 items-center justify-center gap-2 bg-blue-600 text-white rounded-xl px-4 py-2.5 text-sm font-bold hover:bg-blue-700"
+								disabled={isGeneratingDraft}
+								className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
 							>
 								<Compass className="w-4 h-4 shrink-0" />
 								<span className="whitespace-nowrap">Save trip</span>
+							</button>
+							<button
+								type="button"
+								onClick={handleStartTrip}
+								disabled={trackableStops.length === 0}
+								className={`col-span-2 inline-flex min-h-11 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 sm:col-span-1 ${
+									isLocationTracking
+										? "bg-teal-50 text-teal-800 ring-1 ring-teal-200 hover:bg-teal-100"
+										: "bg-slate-950 text-white hover:bg-slate-800"
+								}`}
+							>
+								<Navigation className="h-4 w-4 shrink-0" />
+								<span className="whitespace-nowrap">
+									{isLocationTracking
+										? "Trip tracking active"
+										: tripStarted
+											? "Resume trip"
+											: "Start trip"}
+								</span>
 							</button>
 						</div>
 					</div>
@@ -936,19 +1115,28 @@ export default function TripPlannerApp() {
 							<ItineraryTimeline
 								destinationName={currentDest.destination}
 								items={resolvedItinerary}
-								travelerProfile={travelerProfile}
 								effectiveTravelers={effectiveTravelers}
-								swappedPlaces={swappedPlaces}
-								onSmartSwap={handleSmartSwap}
+								swapOptionsByItemId={swapOptionsByItemId}
+								loadingSwapItemId={loadingSwapItemId}
+								onRequestSmartSwap={handleRequestSmartSwap}
+								onApplySwap={handleApplySwap}
+								onRetryDraft={() => {
+									setApiError("");
+									setAutoDraftStarted(false);
+									setDraftGenerationFailed(false);
+								}}
+								canRetryDraft={draftGenerationFailed}
 								isGeneratingDraft={isGeneratingDraft}
 							/>
 						)}
 
 						{activeTab === "stays" && (
 							<StaysAndDining
+								destinationName={currentDest.destination}
 								hotels={currentDest.hotels}
 								selectedHotelId={selectedHotel?.id || ""}
-								onSelectHotel={setSelectedHotelId}
+								isUpdatingStay={isGeneratingDraft}
+								onSelectHotel={handleSelectHotel}
 							/>
 						)}
 
@@ -966,8 +1154,16 @@ export default function TripPlannerApp() {
 								destinationName={currentDest.destination}
 								items={resolvedItinerary}
 								tripStarted={tripStarted}
-								tripId={currentTripId}
-								onStartTrip={() => setTripStarted(true)}
+								currentLocation={currentLocation}
+								locationAccuracyMeters={locationAccuracyMeters}
+								isLocationTracking={isLocationTracking}
+								locationError={tripLocationError}
+								visitedStopIds={visitedStopIds}
+								visitedStopCount={visitedStopCount}
+								trackableStopCount={trackableStops.length}
+								completionPercent={completionPercent}
+								onStartTrip={handleStartTrip}
+								onStopTracking={stopLocationTracking}
 							/>
 						)}
 

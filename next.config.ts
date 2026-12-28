@@ -1,5 +1,9 @@
 import type { NextConfig } from "next";
 
+const apiUrl = new URL(
+	process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000",
+);
+
 const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
@@ -9,6 +13,12 @@ const nextConfig: NextConfig = {
       {
         protocol: "https",
         hostname: "images.unsplash.com",
+      },
+      {
+        protocol: apiUrl.protocol === "https:" ? "https" : "http",
+        hostname: apiUrl.hostname,
+        port: apiUrl.port,
+        pathname: `${apiUrl.pathname.replace(/\/$/, "")}/api/v1/destinations/places/**`,
       },
     ],
   },

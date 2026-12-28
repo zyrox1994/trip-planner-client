@@ -7,11 +7,14 @@ import type {
 	RouteOption,
 	TripMood,
 	TravelerProfile,
+	PlacePhotoAttribution,
 } from "@/types/trip";
+import { VISUALS } from "@/data/visuals";
 
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "");
 const API_URL =
-	process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
-	"http://127.0.0.1:8000";
+	configuredApiUrl ??
+	(process.env.NODE_ENV === "development" ? "http://127.0.0.1:8000" : "");
 
 const TOKEN_KEY = "wanderspark-access-token";
 
@@ -128,6 +131,19 @@ export interface ItineraryDraft {
 	items: ItineraryDraftItem[];
 }
 
+export type SwappableItineraryItemType = Exclude<
+	ItineraryItem["type"],
+	"transit"
+>;
+
+export interface ItinerarySwapOption {
+	place_id: string;
+	place_name: string;
+	reason: string;
+	rating: number;
+	review_count: number;
+}
+
 interface ServerRestaurant {
 	id: string;
 	destination_id: string;
@@ -179,6 +195,14 @@ interface ServerRoute {
 	navigation_url: string;
 }
 
+interface ServerPlacePhoto {
+	url: string;
+	author_attributions: {
+		display_name: string;
+		uri?: string | null;
+	}[];
+}
+
 interface ServerItineraryItem {
 	id: string;
 	trip_id: string;
@@ -204,6 +228,11 @@ interface ServerItineraryItem {
 	place_exact_address?: string | null;
 	place_primary_type?: string | null;
 	place_opening_hours?: string | null;
+	place_price_verified_at?: string | null;
+	place_amenities?: string[];
+	place_distance_from_center_km?: number | null;
+	place_photo_endpoint?: string | null;
+	place_photos?: ServerPlacePhoto[];
 }
 
 interface ServerTrip {
@@ -310,6 +339,7 @@ function mapDestination(destination: ServerDestination): DestinationPreset {
 			lng: destination.longitude,
 		},
 		highlights: destination.highlights,
+		isSettlement: destination.slug.startsWith("geonames-"),
 		hotels: [],
 		routeOptions: [],
 		itinerary: [],
@@ -342,6 +372,7 @@ function mapHotel(hotel: ServerHotel): HotelOption {
 		distanceFromCenterKm: hotel.distance_from_center_km,
 		priceSource: hotel.price_source,
 		priceVerifiedAt: hotel.price_verified_at || undefined,
+		photoEndpoint: `/api/v1/destinations/places/hotels/${hotel.id}/photos`,
 		nearbyRestaurants: (hotel.nearby_restaurants || []).map((restaurant) => ({
 			id: restaurant.id,
 			name: restaurant.name,
@@ -368,7 +399,29 @@ function mapHotel(hotel: ServerHotel): HotelOption {
 	};
 }
 
-function mapRoute(route: ServerRoute): RouteOption {
+const ROUTE_MODE_IMAGES: Record<RouteOption["mode"], string[]> = {
+	flight: [VISUALS.flight, VISUALS.flightWing],
+	train: [VISUALS.train],
+	cab: [VISUALS.jaipurRoad, VISUALS.jaipurRoadHighway],
+	self_drive: [VISUALS.coorgRoad, VISUALS.forestRoad, VISUALS.forestRoadCurve],
+};
+
+function mapRoute(
+	route: ServerRoute,
+	index: number,
+	fallbackRoutes: RouteOption[],
+): RouteOption {
+	const matchingRoutes = fallbackRoutes.filter(
+		(fallback) => fallback.mode === route.mode,
+	);
+	const visualFallback =
+		matchingRoutes.find((fallback) => fallback.isScenic === route.is_scenic) ||
+		matchingRoutes[index % Math.max(matchingRoutes.length, 1)];
+	const imageUrls =
+		visualFallback?.imageUrls ||
+		(visualFallback?.imageUrl
+			? [visualFallback.imageUrl]
+			: ROUTE_MODE_IMAGES[route.mode]);
 	return {
 		id: route.id,
 		routeName: route.route_name,
@@ -382,6 +435,22 @@ function mapRoute(route: ServerRoute): RouteOption {
 		estimatedFuelOrTicketCost:
 			route.estimated_fuel_or_ticket_cost,
 		navigationDeepLink: route.navigation_url,
+		imageUrl: visualFallback?.imageUrl || imageUrls[0],
+		imageUrls,
+	};
+}
+
+function mapPlacePhotos(photos: ServerPlacePhoto[] = []) {
+	return {
+		imageUrls: photos.map((photo) => `${API_URL}${photo.url}`),
+		photoAttributions: photos.flatMap((photo) =>
+			photo.author_attributions.map(
+				(attribution): PlacePhotoAttribution => ({
+					displayName: attribution.display_name,
+					uri: attribution.uri || undefined,
+				}),
+			),
+		),
 	};
 }
 
@@ -402,7 +471,12 @@ function mapItineraryItem(
 				: "attraction";
 	const idleMinutes =
 		item.place_recommended_idle_minutes ??
-		(item.item_type === "activity" ? 90 : 45);
+		(item.item_type === "activity"
+			? 90
+			: item.item_type === "stay"
+				? 0
+				: 45);
+	const photos = mapPlacePhotos(item.place_photos);
 	return {
 		id: item.id,
 		dayNumber: item.day_number,
@@ -422,7 +496,7 @@ function mapItineraryItem(
 			priceLevel: 1,
 			avgCostPerPerson: costPerPerson,
 			recommendedIdleMinutes: idleMinutes,
-			isChildFriendly: item.place_is_child_friendly ?? true,
+			isChildFriendly: item.place_is_child_friendly ?? undefined,
 			tags: [],
 			coordinates: {
 				lat: item.place_latitude ?? 0,
@@ -430,9 +504,15 @@ function mapItineraryItem(
 			},
 			googleMapsUrl: item.place_google_maps_url || "",
 			priceSource: item.place_price_source || undefined,
+			priceVerifiedAt: item.place_price_verified_at || undefined,
+			amenities: item.place_amenities || [],
+			distanceFromCenterKm:
+				item.place_distance_from_center_km ?? undefined,
 			exactAddress: item.place_exact_address || undefined,
 			primaryType: item.place_primary_type || undefined,
 			openingHours: item.place_opening_hours || undefined,
+			...photos,
+			photoEndpoint: item.place_photo_endpoint || undefined,
 		},
 		estimatedCost: item.estimated_cost,
 		notes: item.notes,
@@ -501,8 +581,22 @@ export const api = {
 		);
 		return destinations.map(mapDestination);
 	},
-
-	async destinationDetail(destinationId: string) {
+	async searchDestinations(query: string) {
+		const searchParams = new URLSearchParams({
+			q: query,
+			limit: "30",
+		});
+		const destinations = await request<ServerDestination[]>(
+			`/api/v1/destinations?${searchParams}`,
+			{},
+			false,
+		);
+		return destinations.map(mapDestination);
+	},
+	async destinationDetail(
+		destinationId: string,
+		fallbackRoutes: RouteOption[] = [],
+	) {
 		const [hotels, routes, attractions] = await Promise.all([
 			request<ServerHotel[]>(
 				`/api/v1/destinations/${destinationId}/hotels`,
@@ -522,7 +616,9 @@ export const api = {
 		]);
 		return {
 			hotels: hotels.map(mapHotel),
-			routes: routes.map(mapRoute),
+			routes: routes.map((route, index) =>
+				mapRoute(route, index, fallbackRoutes),
+			),
 			attractions: attractions.map((attraction) => ({
 				id: attraction.id,
 				name: attraction.name,
@@ -547,6 +643,12 @@ export const api = {
 				openingHours: attraction.opening_hours || undefined,
 			})),
 		};
+	},
+
+	placePhotos(endpoint: string) {
+		return request<ServerPlacePhoto[]>(endpoint, {}, false).then(
+			mapPlacePhotos,
+		);
 	},
 
 	trips: {
@@ -584,13 +686,41 @@ export const api = {
 	},
 
 	itinerary: {
-		draft(tripId: string, replacePlaceName?: string) {
+		draft(
+			tripId: string,
+			swap?: {
+				placeName: string;
+				replacementPlaceName: string;
+				replacementPlaceId: string;
+				itemType: SwappableItineraryItemType;
+			},
+		) {
 			return request<ItineraryDraft>(
 				`/api/v1/trips/${tripId}/itinerary/draft`,
 				{
 					method: "POST",
 					body: JSON.stringify({
-						replace_place_name: replacePlaceName || null,
+						replace_place_name: swap?.placeName || null,
+						replacement_place_name:
+							swap?.replacementPlaceName || null,
+						replacement_place_id: swap?.replacementPlaceId || null,
+						replacement_item_type: swap?.itemType || null,
+					}),
+				},
+			);
+		},
+		swapOptions(
+			tripId: string,
+			itemType: SwappableItineraryItemType,
+			placeName: string,
+		) {
+			return request<ItinerarySwapOption[]>(
+				`/api/v1/trips/${tripId}/itinerary/swap-options`,
+				{
+					method: "POST",
+					body: JSON.stringify({
+						item_type: itemType,
+						place_name: placeName,
 					}),
 				},
 			);
@@ -602,6 +732,15 @@ export const api = {
 				items.map((item) =>
 					mapItineraryItem(item, effectiveTravelers),
 				),
+			);
+		},
+		replace(tripId: string, items: ItineraryDraftItem[]) {
+			return request<void>(
+				`/api/v1/trips/${tripId}/itinerary`,
+				{
+					method: "PUT",
+					body: JSON.stringify({ items }),
+				},
 			);
 		},
 		create(

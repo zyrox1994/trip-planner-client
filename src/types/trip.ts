@@ -16,6 +16,11 @@ export interface Coordinates {
 	lng: number;
 }
 
+export interface PlacePhotoAttribution {
+	displayName: string;
+	uri?: string;
+}
+
 export interface Place {
 	id: string;
 	name: string;
@@ -26,15 +31,19 @@ export interface Place {
 	priceLevel: 1 | 2 | 3 | 4;
 	avgCostPerPerson: number;
 	recommendedIdleMinutes: number;
-	isChildFriendly: boolean;
+	isChildFriendly?: boolean;
 	childFriendlyNotes?: string;
 	tags: string[];
 	coordinates: Coordinates;
 	googleMapsUrl: string;
 	imageUrl?: string;
 	imageUrls?: string[];
+	photoAttributions?: PlacePhotoAttribution[];
+	photoEndpoint?: string;
 	priceSource?: string;
 	priceVerifiedAt?: string;
+	amenities?: string[];
+	distanceFromCenterKm?: number;
 	exactAddress?: string;
 	primaryType?: string;
 	openingHours?: string;
@@ -103,6 +112,7 @@ export interface DestinationPreset {
 	baseBudgetINR: number;
 	coordinates: Coordinates;
 	highlights: string[];
+	isSettlement?: boolean;
 	hotels: HotelOption[];
 	routeOptions: RouteOption[];
 	itinerary: ItineraryItem[];

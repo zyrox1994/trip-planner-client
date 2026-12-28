@@ -1,4 +1,24 @@
-import type { Coordinates } from "@/types/trip";
+import type { Coordinates, ItineraryItem } from "@/types/trip";
+
+export const STOP_ARRIVAL_RADIUS_KM = 0.15;
+export const MAX_STOP_LOCATION_ACCURACY_METERS = 100;
+
+export function isTrackableStop(item: ItineraryItem) {
+	const { lat, lng } = item.place.coordinates;
+	return (
+		item.type !== "transit" &&
+		Number.isFinite(lat) &&
+		Number.isFinite(lng) &&
+		Math.abs(lat) <= 90 &&
+		Math.abs(lng) <= 180 &&
+		(lat !== 0 || lng !== 0)
+	);
+}
+
+export function getStopVisitKey(item: ItineraryItem) {
+	const { lat, lng } = item.place.coordinates;
+	return `${item.id}:${item.place.name.toLowerCase()}:${lat}:${lng}`;
+}
 
 export function getDistanceKm(from: Coordinates, to: Coordinates) {
 	const earthRadiusKm = 6371;

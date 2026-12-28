@@ -64,11 +64,14 @@ export function RouteComparison({
 										route.imageUrls ||
 										(route.imageUrl ? [route.imageUrl] : [])
 									}
-									alt={`${route.routeName} route`}
+									alt={`Illustrative ${route.mode.replace("_", " ")} travel photo`}
 									sizes="(max-width: 1280px) 100vw, 33vw"
 									aspectClassName="aspect-[16/9]"
 								/>
 								<div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/65 to-transparent" />
+								<span className="pointer-events-none absolute right-3 top-3 rounded-full bg-slate-950/55 px-2.5 py-1 text-[10px] font-semibold text-white/90 backdrop-blur-sm">
+									Illustrative photo
+								</span>
 								<div className="pointer-events-none absolute left-4 bottom-4 flex items-center gap-2">
 									<span className="inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1 text-xs font-bold text-slate-800">
 										{route.mode === "flight" ? (
